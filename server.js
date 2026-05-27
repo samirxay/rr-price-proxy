@@ -2,11 +2,11 @@ const express = require('express');
 const axios   = require('axios');
 const app     = express();
 
-const ALPHA_KEY  = process.env.ALPHA_VANTAGE_KEY;
-const POLL_MS    = 30000; // poll every 30 seconds
+const FINNHUB_KEY = process.env.FINNHUB_KEY;
+const POLL_MS     = 30000; // poll every 30 seconds
 
-let cachedPrices = {};
-let lastUpdated  = 0;
+let cachedPrices  = {};
+let lastUpdated   = 0;
 
 // ── Crypto (CoinGecko, no key needed) ──────────────────────
 async function fetchCrypto() {
@@ -20,44 +20,24 @@ async function fetchCrypto() {
     };
 }
 
-// ── Stocks (Alpha Vantage) ──────────────────────────────────
-function sleep(ms) {
-    return new Promise(resolve => setTimeout(resolve, ms));
-}
-
+// ── Stocks (Finnhub — 60 requests/min free) ─────────────────
 async function fetchStock(symbol) {
-    const url = `https://www.alphavantage.co/query`
-              + `?function=GLOBAL_QUOTE&symbol=${symbol}&apikey=${ALPHA_KEY}`;
+    const url = `https://finnhub.io/api/v1/quote?symbol=${symbol}&token=${FINNHUB_KEY}`;
     const res = await axios.get(url, { timeout: 8000 });
-
-    // Log the raw response so we can see exactly what Alpha Vantage returns
-    console.log(`[alpha] ${symbol} raw:`, JSON.stringify(res.data));
-
-    // Check for API key / rate limit messages
-    if (res.data['Note']) throw new Error(`Alpha Vantage rate limit: ${res.data['Note']}`);
-    if (res.data['Information']) throw new Error(`Alpha Vantage info: ${res.data['Information']}`);
-    if (!res.data['Global Quote']) throw new Error(`No Global Quote in response for ${symbol}`);
-
-    const price = parseFloat(res.data['Global Quote']['05. price']);
-    if (isNaN(price)) throw new Error(`Bad price for ${symbol}: ${res.data['Global Quote']['05. price']}`);
+    const price = res.data.c; // c = current price
+    if (!price || price === 0) throw new Error(`Bad price for ${symbol}: ${JSON.stringify(res.data)}`);
     return price;
 }
 
 // ── Main poll ───────────────────────────────────────────────
 async function updatePrices() {
     try {
-        // Fetch crypto first
-        const crypto = await fetchCrypto();
-        console.log('[crypto] fetched:', crypto);
-
-        // Fetch stocks sequentially with 15s delay between each
-        // to stay within Alpha Vantage free tier (5 requests/min)
-        const AAPL = await fetchStock('AAPL');
-        await sleep(15000);
-        const NVDA = await fetchStock('NVDA');
-        await sleep(15000);
-        const TSLA = await fetchStock('TSLA');
-
+        const [crypto, AAPL, NVDA, TSLA] = await Promise.all([
+            fetchCrypto(),
+            fetchStock('AAPL'),
+            fetchStock('NVDA'),
+            fetchStock('TSLA')
+        ]);
         cachedPrices = { ...crypto, AAPL, NVDA, TSLA };
         lastUpdated  = Date.now();
         console.log('[prices] updated at', new Date().toISOString(), cachedPrices);
@@ -79,7 +59,7 @@ app.get('/prices', (req, res) => {
     });
 });
 
-// Health check so Railway knows the app is alive
+// Health check
 app.get('/health', (req, res) => res.json({ ok: true }));
 
 const PORT = process.env.PORT || 3000;
